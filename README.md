@@ -2,6 +2,8 @@
 
 A high-performance, deterministic Limit Order Book (LOB) and market matching engine written in strict C++20 (`-Wall -Wextra -Wpedantic`), evolving from a clean `std::map` baseline to a zero-hot-path-allocation engine decoupled over a cache-line-aligned lock-free SPSC ring buffer with a zero-copy Nasdaq ITCH 5.0-style binary parser.
 
+> *Verified with 49/49 passing unit, SPSC stress, ITCH parser, and 150k-op differential fuzz tests (zero warnings under `-Wall -Wextra -Wpedantic`).*
+
 ## Architecture Overview
 
 ```text
@@ -37,7 +39,7 @@ A high-performance, deterministic Limit Order Book (LOB) and market matching eng
 - **Word-Level Active-Level Bitmaps:** Tracks non-empty bid and ask ticks in compact `uint64_t` bitmaps (64 ticks per word) and advances `best_bid_idx_` / `best_ask_idx_` using `std::countl_zero` / `std::countr_zero`, eliminating linear empty-tick scans during sweeps and cancels.
 - **Compact 32-Bit Intrusive Indices:** Doubly-linked price-level lists and the free-list store 32-bit pool indices (`kNullIdx` sentinel) instead of 64-bit pointers for tighter cache density.
 - **Tombstone-Free O(1) Lookup:** Power-of-2 open-addressing hash table (`<= 0.5` load factor) with splitmix64 mixing and **tombstone-free backward-shift deletion (linear probing)**—supports arbitrary 64-bit `OrderId`s (including `0` and `UINT64_MAX - 1`) without degradation over long add/cancel churn.
-- **Cache-Line-Isolated Lock-Free SPSC Queue:** `head_`, `tail_`, and `buffer_` live on separate 64-byte cache lines (`alignas(64)`) to prevent false sharing. Uses `acquire`/`release` ordering plus cached peer indices (`cached_head_`/`cached_tail_`) to cut cross-core traffic, guaranteeing zero dropped or reordered messages across the bounded SPSC ring buffer (verified over 1M multi-threaded messages).
+- **Cache-Line-Isolated Lock-Free SPSC Queue:** `head_`, `tail_`, and `buffer_` live on separate 64-byte cache lines (`alignas(64)`) to prevent false sharing. Uses `acquire`/`release` ordering plus cached peer indices (`cached_head_`/`cached_tail_`) to cut cross-core traffic, ensuring zero dropped or reordered messages across the bounded SPSC ring buffer (verified over 1M multi-threaded messages).
 - **Zero-Copy ITCH 5.0-Style Parser:** Fixed-size big-endian codecs for `AddOrder` (`'A'`, 26B), `OrderCancel` (`'X'`, 9B), `OrderReplace` (`'U'`, 17B), and `MarketOrder` (`'M'`, 22B) parsed directly from `std::span<const std::byte>`.
 - **Differential Fuzz Verification:** Every phase is guarded by Google Test, including a seeded **150,000-op** differential fuzz test asserting element-for-element equality of trades, return values, top-of-book prices, and full-range level volumes between `NaiveOrderBook` and `OptimizedOrderBook`.
 
@@ -98,6 +100,7 @@ Measured on **WSL2 Linux (GCC 13.3.0, Ninja, `build-linux/`)** with the same **2
 #### Measurement Notes
 - Google Benchmark's default `items_per_second` on multi-threaded `SPSC` benchmarks divides by main-thread CPU wait time, so end-to-end throughput is reported from **wall time**.
 - Hardware PMU counters (`perf stat` `cycles`, `cache-misses`, `branch-misses`) return `<not supported>` inside WSL2 virtualization and require bare-metal Linux.
+- CPU frequency scaling can affect raw `rdtsc` cycle counts, so both `steady_clock` (ns) and `rdtsc` (cycles) are reported.
 
 ### Known Limitations / Production Extensions
 - **Fixed Price-Band Arrays:** `OptimizedOrderBook` maps ticks directly onto a pre-allocated `[min_price, max_price]` array; out-of-range limit orders are ignored. A production deployment would add dynamic price-band rebasing or a fallback overflow map.
@@ -115,9 +118,10 @@ ctest --test-dir build --output-on-failure
 ./build/lob_benchmarks
 ./build/lob_latency 250000 --rdtsc
 
-# Hardware performance counters
+# Hardware performance counters (optional build dir arg defaults to `build`, falls back to `build-linux`)
 chmod +x scripts/run_perf.sh
 ./scripts/run_perf.sh 250000
+./scripts/run_perf.sh 250000 build-linux
 ```
 
 ### Windows (MinGW-W64 + Ninja)
@@ -138,12 +142,12 @@ ctest --test-dir build --output-on-failure
 include/lob/
   types.hpp                 Core types (OrderId, Price, Qty, Timestamp, OrderRequest, Trade)
   order_book.hpp            Common IOrderBook interface
-  naive_order_book.hpp      Phase 1 baseline (std::map + std::list + std::unordered_map)
-  optimized_order_book.hpp  Phase 2 hardware-optimized book (slab + flat + bitmaps)
-  spsc_queue.hpp            Phase 3 cache-line-aligned lock-free SPSC ring buffer
+  naive_order_book.hpp      Baseline implementation (std::map + std::list + std::unordered_map)
+  optimized_order_book.hpp  Hardware-optimized book (slab + flat + bitmaps)
+  spsc_queue.hpp            Cache-line-aligned lock-free SPSC ring buffer
   thread_utils.hpp          Linux pthread_setaffinity_np core pinning helper
   matching_engine.hpp       Decoupled Producer -> SPSC -> Consumer engine runner
-  itch_parser.hpp           Phase 4 zero-copy Nasdaq ITCH 5.0-style binary parser
+  itch_parser.hpp           Zero-copy Nasdaq ITCH 5.0-style binary parser
 src/
   naive_order_book.cpp
   optimized_order_book.cpp
