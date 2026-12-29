@@ -1,0 +1,17 @@
+# Build artifacts
+build/
+compile_commands.json
+*.exe
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+
+# Editor / OS metadata
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+build-linux/
